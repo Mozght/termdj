@@ -1,0 +1,19 @@
+[package]
+name = "termdj"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Terminal DJ mixer: one terminal per deck, ASCII geek UI"
+
+[dependencies]
+cpal = "0.15"
+ratatui = "0.29"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+symphonia = { version = "0.5", features = ["all"] }
+walkdir = "2"
+rustfft = "6"
+midir = "0.10"
+
+[profile.dev]
+opt-level = 2
