@@ -52,7 +52,7 @@ with a big-digit display, a scrolling beat-gridded waveform, a mixer strip and a
 
 | | |
 |---|---|
-| **OS** | macOS (developed and tested on macOS 15). Linux should work but is untested — install `libasound2-dev` (ALSA). **Windows is not supported** (decks talk to the engine over a Unix socket) |
+| **OS** | macOS (developed and tested on macOS 15). Linux should work but is untested — install `libasound2-dev` (ALSA). **Windows is not supported** yet — if termdj gets popular, a Windows version is next. ⭐ Star the repo to vote! |
 | **Rust** | recent stable toolchain via [rustup](https://rustup.rs) (built with 1.93) |
 | **Terminal** | any modern terminal with truecolor and mouse support — iTerm2, WezTerm, Kitty, Alacritty, Ghostty. Apple Terminal works with a 256-colour palette |
 | **Screen** | engine ≈ 200×45, each deck ≈ 130×30 characters — a large display or several windows side by side |
