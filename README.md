@@ -48,6 +48,18 @@ with a big-digit display, a scrolling beat-gridded waveform, a mixer strip and a
 | 🎹 **MIDI** | every connected controller is opened, bindings in a JSON file, live MIDI monitor for mapping |
 | 🎨 **Themes** | NEON · PHOSPHOR · AMBER · SYNTHWAVE, truecolor or 256-colour fallback |
 
+## ✦ Requirements
+
+| | |
+|---|---|
+| **OS** | macOS (developed and tested on macOS 15). Linux should work but is untested — install `libasound2-dev` (ALSA). **Windows is not supported** (decks talk to the engine over a Unix socket) |
+| **Rust** | recent stable toolchain via [rustup](https://rustup.rs) (built with 1.93) |
+| **Terminal** | any modern terminal with truecolor and mouse support — iTerm2, WezTerm, Kitty, Alacritty, Ghostty. Apple Terminal works with a 256-colour palette |
+| **Screen** | engine ≈ 200×45, each deck ≈ 130×30 characters — a large display or several windows side by side |
+| **Audio** | any output device; for headphone cue — a second device (USB DAC) or a 4-channel interface |
+| **RAM** | tracks are decoded fully into memory: ~100 MB per 5-minute track (32-bit float stereo) |
+| **MIDI** | optional, any class-compliant controller |
+
 ## ✦ Quick start
 
 ```sh
