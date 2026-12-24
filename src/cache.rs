@@ -35,11 +35,14 @@ pub struct UserData {
     pub grid_shift: f64,
     pub bpm_scale: f64,
     pub loop_beats: f64,
+    /// tempo tapped by the user, replaces the analysed one
+    #[serde(default)]
+    pub bpm_tap: Option<f64>,
 }
 
 impl Default for UserData {
     fn default() -> Self {
-        UserData { cue: None, hotcues: [None; 4], grid_shift: 0.0, bpm_scale: 1.0, loop_beats: 4.0 }
+        UserData { cue: None, hotcues: [None; 4], grid_shift: 0.0, bpm_scale: 1.0, loop_beats: 4.0, bpm_tap: None }
     }
 }
 

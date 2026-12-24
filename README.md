@@ -78,7 +78,7 @@ cargo build --release
 | key | action |
 |---|---|
 | `SPACE` / `c` | play-pause / cue (set when paused, return when playing) |
-| `1`–`4` / `0` | hot cue set-or-jump / clear (saved per track) |
+| `1`–`4` / `⇧1`–`⇧4` / `0` | hot cue set-or-jump / clear one / clear all (saved per track) |
 | `←` `→`, mouse wheel | nudge (pitch bend) — jog when paused |
 | `,` `.` / `<` `>` | seek ±4 / ±16 beats · **click the overview** to jump |
 | `↑` `↓` | channel volume |
@@ -94,6 +94,7 @@ cargo build --release
 | `x` | **roll** (beat-repeat, slip: the track keeps running underneath) |
 | `l` / `[` `]` | loop on/off / halve-double |
 | `{` `}` / `(` `)` | halve-double BPM / shift the beat grid ∓5 ms (saved) |
+| `ENTER` / `BACKSPACE` | **tap BPM**: 4+ taps on the beat while playing set the track's BPM and grid (saved) / back to the analysed BPM and grid |
 | `z` | crossfader side A / THRU / B |
 | `-` `=` | waveform zoom |
 | `/` `o` `TAB` | library: type to search · `^S` sort name/BPM/key · `^F` only tracks that match tempo+key · `^A` analyse whole library |

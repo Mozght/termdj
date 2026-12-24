@@ -54,6 +54,7 @@ pub enum ClientMsg {
     TogglePlay,
     Cue,
     HotCue { n: usize },
+    ClearHotCue { n: usize },
     ClearHotCues,
     Nudge { dir: f64 },
     SeekBeats { beats: f64 },
@@ -70,6 +71,10 @@ pub enum ClientMsg {
     LoopToggle,
     LoopScale { factor: f64 },
     BpmScale { factor: f64 },
+    /// tap the beat of the playing track to set its BPM and grid
+    TapBpm,
+    /// back to the analysed BPM and grid
+    ResetBpm,
     /// make this deck's original tempo the master tempo and enable auto-tempo
     MasterFromDeck,
     AutoTempo,

@@ -262,6 +262,12 @@ impl App {
         let msg = match k.code {
             KeyCode::Char(' ') => Some(ClientMsg::TogglePlay),
             KeyCode::Char('c') => Some(ClientMsg::Cue),
+            // Shift+1-4: terminals send the shifted symbol (US layout), some send the digit + SHIFT
+            KeyCode::Char('!') => Some(ClientMsg::ClearHotCue { n: 0 }),
+            KeyCode::Char('@') => Some(ClientMsg::ClearHotCue { n: 1 }),
+            KeyCode::Char('#') => Some(ClientMsg::ClearHotCue { n: 2 }),
+            KeyCode::Char('$') => Some(ClientMsg::ClearHotCue { n: 3 }),
+            KeyCode::Char(c @ '1'..='4') if shift => Some(ClientMsg::ClearHotCue { n: c as usize - '1' as usize }),
             KeyCode::Char(c @ '1'..='4') => Some(ClientMsg::HotCue { n: c as usize - '1' as usize }),
             KeyCode::Char('0') => Some(ClientMsg::ClearHotCues),
             KeyCode::Char(c @ '5'..='9') => Some(ClientMsg::Fx { n: c as usize - '5' as usize }),
@@ -317,6 +323,15 @@ impl App {
             KeyCode::Char(']') => Some(ClientMsg::LoopScale { factor: 2.0 }),
             KeyCode::Char('{') => Some(ClientMsg::BpmScale { factor: 0.5 }),
             KeyCode::Char('}') => Some(ClientMsg::BpmScale { factor: 2.0 }),
+            KeyCode::Enter => {
+                let playing = self.view.lock().unwrap().mix.as_ref().is_some_and(|m| m.decks[self.deck.idx()].playing);
+                self.flash(if playing { "TAP ●" } else { "TAP: play first" });
+                Some(ClientMsg::TapBpm)
+            }
+            KeyCode::Backspace => {
+                self.flash("BPM RESET");
+                Some(ClientMsg::ResetBpm)
+            }
             KeyCode::Char('/') | KeyCode::Char('o') | KeyCode::Tab => {
                 self.browser = Some(Browser { query: String::new(), sel: 0, sort: Sort::Name, matching: false });
                 None
@@ -544,7 +559,7 @@ fn draw(f: &mut Frame, app: &App) {
 
     draw_controls(f, ctrl, ds, v.mix.as_ref(), di, acc, app.frame);
 
-    let keys = " ? help  SPC play  c cue  1-4 hot  5-9 fx  ←→ nudge  ,. seek  ↑↓ vol  b sync  k keylock  v pfl  x roll  l loop  / load";
+    let keys = " ? help  SPC play  c cue  1-4 hot  5-9 fx  ←→ nudge  ,. seek  ↑↓ vol  b sync  ⏎ tap  k keylock  v pfl  x roll  l loop  / load";
     f.render_widget(Paragraph::new(Span::styled(keys, st(dim()))), foot);
 
     drop(v);
@@ -981,7 +996,7 @@ fn draw_browser(f: &mut Frame, area: Rect, app: &App, b: &Browser, acc: Color) {
 fn draw_help(f: &mut Frame, area: Rect, acc: Color) {
     let rows: &[(&str, &str)] = &[
         ("SPACE / c", "play-pause / cue (set when paused, return when playing)"),
-        ("1-4  0", "hot cue set-or-jump · clear all (saved per track)"),
+        ("1-4  ⇧1-4  0", "hot cue set-or-jump · clear one · clear all"),
         ("← →  wheel", "nudge (pitch bend) · jog when paused"),
         (", .  < >", "seek ±4 / ±16 beats  ·  click overview = seek"),
         ("↑ ↓", "channel volume"),
@@ -997,6 +1012,7 @@ fn draw_help(f: &mut Frame, area: Rect, acc: Color) {
         ("x", "roll (beat repeat, slip) on/off"),
         ("l  [ ]", "loop on/off · halve / double length"),
         ("{ } / ( )", "halve / double BPM · shift beat grid ∓5 ms"),
+        ("ENTER / BKSP", "tap BPM (4+ taps while playing) / back to analysed"),
         ("z", "crossfader side A / THRU / B"),
         ("- =", "waveform zoom"),
         ("/ o TAB", "library (^S sort, ^F match, ^A analyse)"),

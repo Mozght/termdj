@@ -53,6 +53,12 @@ pub struct DeckRt {
     pub loop_range: Option<(f64, f64)>,
     pub loop_beats: f64,
     pub bpm_scale: f64,
+    pub bpm_tap: Option<f64>,
+    /// track seconds played so far; unlike `pos` it ignores loops and rolls
+    travel: f64,
+    /// `travel` at each tap
+    taps: Vec<f64>,
+    last_tap: Option<Instant>,
     pub grid_shift: f64,
     pub keylock: bool,
     stretch: Stretch,
@@ -93,6 +99,10 @@ impl DeckRt {
             loop_range: None,
             loop_beats: 4.0,
             bpm_scale: 1.0,
+            bpm_tap: None,
+            travel: 0.0,
+            taps: Vec::new(),
+            last_tap: None,
             grid_shift: 0.0,
             keylock: false,
             stretch: Stretch::new(out_sr),
@@ -116,7 +126,7 @@ impl DeckRt {
     }
 
     pub fn bpm(&self) -> Option<f64> {
-        self.track.as_ref()?.info.bpm.map(|b| b * self.bpm_scale)
+        self.bpm_tap.or(self.track.as_ref()?.info.bpm).map(|b| b * self.bpm_scale)
     }
 
     pub fn eff_bpm(&self) -> Option<f64> {
@@ -157,6 +167,8 @@ impl DeckRt {
         self.loop_range = None;
         self.roll = None;
         self.bpm_scale = user.bpm_scale;
+        self.bpm_tap = user.bpm_tap;
+        self.taps.clear();
         self.grid_shift = user.grid_shift;
         self.loop_beats = user.loop_beats;
         self.bend_left = 0;
@@ -173,6 +185,7 @@ impl DeckRt {
             grid_shift: self.grid_shift,
             bpm_scale: self.bpm_scale,
             loop_beats: self.loop_beats,
+            bpm_tap: self.bpm_tap,
         }
     }
 
@@ -236,6 +249,7 @@ impl DeckRt {
         };
         let adv = ratio * speed;
         self.pos += adv;
+        self.travel += adv / track.sr as f64;
         if let Some((s, e, shadow)) = self.roll.as_mut() {
             *shadow += adv;
             if self.pos >= *e {
@@ -261,7 +275,7 @@ impl DeckRt {
         }
         if self.fx.active() {
             let sr = track.sr as f64;
-            let (beat_secs, beat_pos) = match track.info.bpm.map(|b| b * self.bpm_scale) {
+            let (beat_secs, beat_pos) = match self.bpm_tap.or(track.info.bpm).map(|b| b * self.bpm_scale) {
                 Some(b) => {
                     let fb = track.info.first_beat + self.grid_shift;
                     ((60.0 / (b * (1.0 + self.pitch))) as f32, (self.pos / sr - fb) / (60.0 / b))
@@ -325,8 +339,55 @@ impl DeckRt {
 
     fn jump(&mut self, to: f64) {
         self.pos = to.clamp(0.0, self.max_pos());
+        self.taps.clear();
         self.roll = None;
         self.drop_loop_if_outside();
+    }
+
+    /// Measured in track time, so pitch, sync and keylock don't skew the result.
+    fn tap_bpm(&mut self, now: Instant) {
+        if !self.playing {
+            return;
+        }
+        if let Some(gap) = self.last_tap.map(|t| now.duration_since(t)) {
+            if gap < Duration::from_millis(200) && !self.taps.is_empty() {
+                return; // key auto-repeat
+            }
+            if gap > Duration::from_secs(2) {
+                self.taps.clear();
+            }
+        }
+        self.last_tap = Some(now);
+        self.taps.push(self.travel);
+        if self.taps.len() > 32 {
+            self.taps.remove(0);
+        }
+        if self.taps.len() < 4 {
+            return;
+        }
+        let Some((beat, last)) = fit_taps(&self.taps) else { return };
+        let bpm = 60.0 / beat;
+        if !(40.0..=250.0).contains(&bpm) {
+            return;
+        }
+        let analysed = self.track.as_ref().and_then(|t| t.info.bpm);
+        let same = analysed.and_then(|a| [1.0, 0.5, 2.0].into_iter().find(|k| (bpm / (a * k) - 1.0).abs() < 0.0025));
+        if let Some(k) = same {
+            // equal within finger precision (maybe at half/double time): keep the finer analysed value
+            if self.bpm_tap.take().is_some() {
+                self.grid_shift = 0.0;
+            }
+            self.bpm_scale = k;
+        } else {
+            let bpm = (bpm * 10.0).round() / 10.0;
+            self.bpm_tap = Some(bpm);
+            self.bpm_scale = 1.0;
+            // put the grid under the taps
+            let on_beat = self.pos / self.sr() + last - self.travel;
+            let fb = self.track.as_ref().map_or(0.0, |t| t.info.first_beat);
+            self.grid_shift = on_beat.rem_euclid(60.0 / bpm) - fb;
+        }
+        self.persist();
     }
 
     fn apply(&mut self, msg: &ClientMsg, out_sr: f32) {
@@ -356,6 +417,10 @@ impl DeckRt {
                 }
                 Some(p) => self.jump(p),
             },
+            ClientMsg::ClearHotCue { n } if has_track && *n < 4 => {
+                self.hotcues[*n] = None;
+                self.persist();
+            }
             ClientMsg::ClearHotCues => {
                 self.hotcues = [None; 4];
                 self.persist();
@@ -432,6 +497,15 @@ impl DeckRt {
             }
             ClientMsg::BpmScale { factor } => {
                 self.bpm_scale = (self.bpm_scale * factor).clamp(0.25, 4.0);
+                self.taps.clear();
+                self.persist();
+            }
+            ClientMsg::TapBpm if has_track => self.tap_bpm(Instant::now()),
+            ClientMsg::ResetBpm if has_track => {
+                self.bpm_tap = None;
+                self.bpm_scale = 1.0;
+                self.grid_shift = 0.0;
+                self.taps.clear();
                 self.persist();
             }
             ClientMsg::GridShift { secs } if has_track => {
@@ -474,6 +548,21 @@ impl DeckRt {
             _ => {}
         }
     }
+}
+
+/// Least-squares line through evenly spaced taps: (beat length, smoothed time of the last tap)
+fn fit_taps(taps: &[f64]) -> Option<(f64, f64)> {
+    let n = taps.len() as f64;
+    let mx = (n - 1.0) / 2.0;
+    let my = taps.iter().sum::<f64>() / n;
+    let (mut num, mut den) = (0.0, 0.0);
+    for (i, t) in taps.iter().enumerate() {
+        let dx = i as f64 - mx;
+        num += dx * (t - my);
+        den += dx * dx;
+    }
+    let beat = num / den;
+    (beat > 0.0).then_some((beat, my + beat * mx))
 }
 
 pub struct Mixer {
@@ -1122,4 +1211,88 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     drop(cue_stream);
     let _ = std::fs::remove_file(&sock);
     res.map_err(|e| e.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proto::TrackInfo;
+
+    fn deck(bpm: Option<f64>) -> DeckRt {
+        let info = TrackInfo { bpm, first_beat: 0.1, ..Default::default() };
+        let mut d = DeckRt::new(0, 44100.0);
+        let t = Track { sr: 1000, frames: 60_000, data: vec![0.0; 120_000], info, cache_key: None };
+        d.set_track(Arc::new(t), UserData::default());
+        d.playing = true;
+        d
+    }
+
+    /// tap `n` beats of a `bpm` track (track time) with +-10 ms of finger jitter
+    fn tap(d: &mut DeckRt, bpm: f64, n: usize) {
+        let start = Instant::now();
+        for i in 0..n {
+            let t = 1.0 + i as f64 * 60.0 / bpm + if i % 2 == 0 { 0.01 } else { -0.01 };
+            d.travel = t;
+            d.pos = t * d.sr();
+            d.tap_bpm(start + Duration::from_secs_f64(t));
+        }
+    }
+
+    #[test]
+    fn tap_sets_bpm_and_grid() {
+        for analysed in [None, Some(100.0)] {
+            let mut d = deck(analysed);
+            tap(&mut d, 128.0, 3);
+            assert_eq!(d.bpm(), analysed, "three taps are not enough");
+            let mut d = deck(analysed);
+            tap(&mut d, 128.0, 16);
+            let bpm = d.bpm().unwrap();
+            assert!((bpm - 128.0).abs() < 0.3, "bpm {bpm}");
+            // the last true beat was 15 beats after 1.0 s
+            let off = (1.0 + 15.0 * 60.0 / 128.0 - d.first_beat_secs()) / (60.0 / bpm);
+            assert!((off - off.round()).abs() < 0.03, "grid off by {off} beats");
+            d.apply(&ClientMsg::ResetBpm, 44100.0);
+            assert_eq!(d.bpm(), analysed);
+            assert_eq!(d.grid_shift, 0.0);
+        }
+    }
+
+    #[test]
+    fn tap_keeps_precise_analysis_and_fixes_half_time() {
+        let mut d = deck(Some(64.03));
+        tap(&mut d, 128.0, 16);
+        assert_eq!(d.bpm(), Some(128.06));
+        assert_eq!(d.grid_shift, 0.0);
+    }
+
+    #[test]
+    fn tap_overrides_slightly_wrong_analysis() {
+        let mut d = deck(Some(127.0));
+        tap(&mut d, 128.0, 16);
+        assert!((d.bpm().unwrap() - 128.0).abs() < 0.3);
+        assert!(d.bpm_tap.is_some());
+    }
+
+    #[test]
+    fn tap_ignores_key_repeat_and_paused_deck() {
+        let mut d = deck(None);
+        let now = Instant::now();
+        for i in 0..10 {
+            d.travel = i as f64 * 0.03;
+            d.tap_bpm(now + Duration::from_millis(i * 30));
+        }
+        assert!(d.taps.len() <= 2 && d.bpm().is_none());
+        d.taps.clear();
+        d.playing = false;
+        tap(&mut d, 128.0, 8);
+        assert!(d.bpm().is_none());
+    }
+
+    #[test]
+    fn clear_one_hot_cue() {
+        let mut d = deck(None);
+        d.hotcues = [Some(1.0), Some(2.0), None, Some(4.0)];
+        d.apply(&ClientMsg::ClearHotCue { n: 1 }, 44100.0);
+        assert_eq!(d.hotcues, [Some(1.0), None, None, Some(4.0)]);
+    }
 }
