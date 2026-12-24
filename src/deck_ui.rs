@@ -1,6 +1,6 @@
 //! Deck terminal: talks to the engine, draws the deck, maps keyboard and mouse.
 
-use crate::cache;
+use crate::cache::{self, LibView, Sort};
 use crate::decode::{self, AUDIO_EXTS};
 use crate::proto::*;
 use crate::ui::*;
@@ -16,6 +16,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use ratatui::Frame;
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::error::Error;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -47,17 +48,9 @@ struct Library {
     analyzing: Option<(usize, usize)>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Sort {
-    Name,
-    Bpm,
-    Key,
-}
-
 struct Browser {
     query: String,
     sel: usize,
-    sort: Sort,
     matching: bool,
 }
 
@@ -68,6 +61,8 @@ struct App {
     lib: Arc<Mutex<Library>>,
     root: PathBuf,
     browser: Option<Browser>,
+    /// saved sort mode + manual order
+    lib_view: LibView,
     zoom: f64,
     help: bool,
     frame: u64,
@@ -135,12 +130,56 @@ impl App {
             .filter(|e| !b.matching || matches(e, rb, rk.as_deref()))
             .cloned()
             .collect();
-        match b.sort {
+        self.sort_entries(&mut v);
+        v
+    }
+
+    fn rel(&self, e: &Entry) -> String {
+        e.path.strip_prefix(&self.root).unwrap_or(&e.path).to_string_lossy().to_string()
+    }
+
+    fn sort_entries(&self, v: &mut [Entry]) {
+        match self.lib_view.sort {
             Sort::Name => {}
             Sort::Bpm => v.sort_by(|a, b| a.bpm.unwrap_or(999.0).total_cmp(&b.bpm.unwrap_or(999.0))),
             Sort::Key => v.sort_by_key(|e| camelot_sort_key(&e.key)),
+            Sort::Manual => {
+                let rank: HashMap<&str, usize> =
+                    self.lib_view.order.iter().enumerate().map(|(i, p)| (p.as_str(), i)).collect();
+                // stable: files not placed yet stay at the end, by name
+                v.sort_by_cached_key(|e| rank.get(self.rel(e).as_str()).copied().unwrap_or(usize::MAX));
+            }
         }
-        v
+    }
+
+    fn save_view(&mut self) {
+        if let Err(e) = cache::save_view(&self.root, &self.lib_view) {
+            self.flash(&format!("library order not saved: {e}"));
+        }
+    }
+
+    /// Move the selected track one visible row up/down; switches to the manual order.
+    fn move_track(&mut self, b: &mut Browser, down: bool) {
+        // another deck may have changed the order since the library was opened
+        self.lib_view.order = cache::load_view(&self.root).order;
+        let Some(item) = self.filtered(b).get(b.sel).map(|e| self.rel(e)) else { return };
+        // the first manual order starts from what is on screen now
+        let mut all = self.lib.lock().unwrap().files.clone();
+        self.sort_entries(&mut all);
+        let all: Vec<String> = all.iter().map(|e| self.rel(e)).collect();
+        if self.lib_view.order.is_empty() {
+            self.lib_view.order = all.clone();
+        }
+        self.lib_view.sort = Sort::Manual;
+        let shown: Vec<String> = self.filtered(b).iter().map(|e| self.rel(e)).collect();
+        let Some(i) = shown.iter().position(|p| *p == item) else { return };
+        b.sel = i;
+        let j = if down { i + 1 } else { i.wrapping_sub(1) };
+        if let Some(other) = shown.get(j) {
+            self.lib_view.move_next_to(&all, &item, other, down);
+            b.sel = j;
+        }
+        self.save_view();
     }
 
     fn analyze_all(&mut self) {
@@ -211,11 +250,14 @@ impl App {
             if ctrl {
                 match k.code {
                     KeyCode::Char('s') => {
-                        b.sort = match b.sort {
+                        let sort = match self.lib_view.sort {
                             Sort::Name => Sort::Bpm,
                             Sort::Bpm => Sort::Key,
-                            Sort::Key => Sort::Name,
+                            Sort::Key => Sort::Manual,
+                            Sort::Manual => Sort::Name,
                         };
+                        self.lib_view = LibView { sort, ..cache::load_view(&self.root) };
+                        self.save_view();
                         b.sel = 0;
                     }
                     KeyCode::Char('f') => {
@@ -223,6 +265,8 @@ impl App {
                         b.sel = 0;
                     }
                     KeyCode::Char('a') => self.analyze_all(),
+                    KeyCode::Char('u') => self.move_track(&mut b, false),
+                    KeyCode::Char('d') => self.move_track(&mut b, true),
                     _ => {}
                 }
                 self.browser = Some(b);
@@ -231,6 +275,8 @@ impl App {
             let n = self.filtered(&b).len();
             match k.code {
                 KeyCode::Esc => return false,
+                KeyCode::Up if k.modifiers.contains(KeyModifiers::SHIFT) => self.move_track(&mut b, false),
+                KeyCode::Down if k.modifiers.contains(KeyModifiers::SHIFT) => self.move_track(&mut b, true),
                 KeyCode::Up => b.sel = b.sel.saturating_sub(1),
                 KeyCode::Down => b.sel = (b.sel + 1).min(n.saturating_sub(1)),
                 KeyCode::PageUp => b.sel = b.sel.saturating_sub(10),
@@ -335,7 +381,8 @@ impl App {
             }
             KeyCode::Char('/') | KeyCode::Char('o') | KeyCode::Tab => {
                 refresh_library(self.lib.clone());
-                self.browser = Some(Browser { query: String::new(), sel: 0, sort: Sort::Name, matching: false });
+                self.lib_view = cache::load_view(&self.root);
+                self.browser = Some(Browser { query: String::new(), sel: 0, matching: false });
                 None
             }
             KeyCode::Char('-') => {
@@ -435,6 +482,7 @@ pub fn run(deck: DeckId, root: PathBuf, initial: Option<PathBuf>) -> Result<(), 
         lib,
         root,
         browser: None,
+        lib_view: LibView::default(),
         zoom: 8.0,
         help: false,
         frame: 0,
@@ -935,15 +983,16 @@ fn draw_browser(f: &mut Frame, area: Rect, app: &App, b: &Browser, acc: Color) {
         None if scanning => " · scanning…".into(),
         None => String::new(),
     };
-    let sort = match b.sort {
+    let sort = match app.lib_view.sort {
         Sort::Name => "name",
         Sort::Bpm => "bpm",
         Sort::Key => "key",
+        Sort::Manual => "manual",
     };
     let title = format!(" LIBRARY · {}/{}{} ", list.len(), total, status);
     let (rb, rk) = app.reference();
     let mut bottom = vec![Span::styled(" ↑↓ ENTER load · ESC · ^S sort:", st(muted())), Span::styled(sort, bold(text()))];
-    bottom.push(Span::styled(" · ^F match", st(muted())));
+    bottom.push(Span::styled(" · ⇧↑↓/^U^D move · ^F match", st(muted())));
     if b.matching {
         bottom.push(badge(
             &format!("{} {}", rb.map_or("—".into(), |x| format!("{x:.1}")), rk.clone().unwrap_or_else(|| "—".into())),
@@ -1032,7 +1081,7 @@ fn draw_help(f: &mut Frame, area: Rect, acc: Color) {
         ("ENTER / BKSP", "tap BPM (4+ taps while playing) / back to analysed"),
         ("z", "crossfader side A / THRU / B"),
         ("- =", "waveform zoom"),
-        ("/ o TAB", "library (^S sort, ^F match, ^A analyse)"),
+        ("/ o TAB", "library (^S sort, ⇧↑↓ or ^U ^D move, ^F match, ^A all)"),
         ("Ctrl-C", "quit this deck"),
     ];
     let r = centered(area, 74, rows.len() as u16 + 2);

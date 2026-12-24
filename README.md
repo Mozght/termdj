@@ -97,7 +97,7 @@ cargo build --release
 | `ENTER` / `BACKSPACE` | **tap BPM**: 4+ taps on the beat while playing set the track's BPM and grid (saved) / back to the analysed BPM and grid |
 | `z` | crossfader side A / THRU / B |
 | `-` `=` | waveform zoom |
-| `/` `o` `TAB` | library: type to search · `^S` sort name/BPM/key · `^F` only tracks that match tempo+key · `^A` analyse whole library |
+| `/` `o` `TAB` | library: type to search · `^S` sort name/BPM/key/manual (remembered) · `⇧↑` `⇧↓` or `^U` `^D` move the track in the manual order · `^F` only tracks that match tempo+key · `^A` analyse whole library |
 | `?` | help · `Ctrl-C` quit |
 
 ## ✦ Engine keys

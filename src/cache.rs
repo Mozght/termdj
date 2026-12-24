@@ -60,6 +60,62 @@ pub fn library_info(path: &Path) -> Option<(Option<f64>, Option<String>)> {
     Some((load_user(&k).unwrap_or_default().bpm(m.bpm), m.key))
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+pub enum Sort {
+    #[default]
+    Name,
+    Bpm,
+    Key,
+    Manual,
+}
+
+/// How one library folder is shown: `~/.termdj/library.json`, shared by all decks
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct LibView {
+    pub sort: Sort,
+    /// manual order, paths relative to the folder
+    pub order: Vec<String>,
+}
+
+impl LibView {
+    /// Put `item` right before (or after) `other`. `all` is every file in its current order:
+    /// files the manual order doesn't know yet are appended first.
+    pub fn move_next_to(&mut self, all: &[String], item: &str, other: &str, after: bool) {
+        for p in all {
+            if !self.order.contains(p) {
+                self.order.push(p.clone());
+            }
+        }
+        self.order.retain(|p| p != item);
+        let at = self.order.iter().position(|p| p == other).map_or(self.order.len(), |i| i + after as usize);
+        self.order.insert(at, item.to_string());
+    }
+}
+
+type LibViews = std::collections::BTreeMap<String, LibView>;
+
+fn read_views() -> LibViews {
+    std::fs::read(root().join("library.json")).ok().and_then(|s| serde_json::from_slice(&s).ok()).unwrap_or_default()
+}
+
+fn folder_key(folder: &Path) -> String {
+    std::fs::canonicalize(folder).unwrap_or_else(|_| folder.into()).to_string_lossy().to_string()
+}
+
+pub fn load_view(folder: &Path) -> LibView {
+    read_views().remove(&folder_key(folder)).unwrap_or_default()
+}
+
+/// Save one folder's view, keeping the others
+pub fn save_view(folder: &Path, view: &LibView) -> std::io::Result<()> {
+    let mut all = read_views();
+    all.insert(folder_key(folder), view.clone());
+    std::fs::create_dir_all(root())?;
+    let tmp = root().join(format!("library.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_vec_pretty(&all)?)?;
+    std::fs::rename(tmp, root().join("library.json"))
+}
+
 pub fn root() -> PathBuf {
     home().join(".termdj")
 }
@@ -117,6 +173,22 @@ pub fn save_user(key: &str, u: &UserData) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_order_moves_tracks_and_adopts_new_files() {
+        let all: Vec<String> = ["a", "b", "c", "d"].map(String::from).to_vec();
+        let mut v = LibView::default();
+        v.move_next_to(&all, "c", "b", false);
+        assert_eq!(v.order, ["a", "c", "b", "d"]);
+        v.move_next_to(&all, "a", "c", true);
+        assert_eq!(v.order, ["c", "a", "b", "d"]);
+        // filtered list: "c" jumps over the hidden tracks to its visible neighbour; new "e" is appended
+        let all: Vec<String> = ["c", "a", "b", "d", "e"].map(String::from).to_vec();
+        v.move_next_to(&all, "c", "d", true);
+        assert_eq!(v.order, ["a", "b", "d", "c", "e"]);
+        let back: LibView = serde_json::from_slice(&serde_json::to_vec(&v).unwrap()).unwrap();
+        assert_eq!(back, v);
+    }
 
     #[test]
     fn user_bpm_overrides_analysis_and_survives_saving() {
