@@ -46,6 +46,20 @@ impl Default for UserData {
     }
 }
 
+impl UserData {
+    /// the track's tempo with the user's corrections (tap, halve/double) applied
+    pub fn bpm(&self, analysed: Option<f64>) -> Option<f64> {
+        self.bpm_tap.or(analysed).map(|b| b * self.bpm_scale)
+    }
+}
+
+/// (bpm, key) for the library list; None if the file was never analysed
+pub fn library_info(path: &Path) -> Option<(Option<f64>, Option<String>)> {
+    let k = key_for(path)?;
+    let m = load_meta(&k)?;
+    Some((load_user(&k).unwrap_or_default().bpm(m.bpm), m.key))
+}
+
 pub fn root() -> PathBuf {
     home().join(".termdj")
 }
@@ -98,4 +112,23 @@ pub fn load_user(key: &str) -> Option<UserData> {
 }
 pub fn save_user(key: &str, u: &UserData) {
     write(key, "user", u)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_bpm_overrides_analysis_and_survives_saving() {
+        let mut u = UserData::default();
+        assert_eq!(u.bpm(Some(100.0)), Some(100.0));
+        u.bpm_tap = Some(128.0);
+        let u: UserData = serde_json::from_slice(&serde_json::to_vec(&u).unwrap()).unwrap();
+        assert_eq!(u.bpm(Some(100.0)), Some(128.0));
+        assert_eq!(u.bpm(None), Some(128.0));
+        // files saved before tapping existed still load
+        let old = r#"{"cue":null,"hotcues":[null,null,null,null],"grid_shift":0.0,"bpm_scale":2.0,"loop_beats":4.0}"#;
+        let u: UserData = serde_json::from_str(old).unwrap();
+        assert_eq!(u.bpm(Some(64.0)), Some(128.0));
+    }
 }

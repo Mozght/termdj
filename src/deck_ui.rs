@@ -167,11 +167,12 @@ impl App {
                 let i = next.fetch_add(1, Ordering::SeqCst);
                 let Some((idx, path)) = todo.get(i) else { break };
                 let meta = decode::analyze_meta(path).ok();
+                let user_bpm = cache::library_info(path).and_then(|(bpm, _)| bpm);
                 let d = done.fetch_add(1, Ordering::SeqCst) + 1;
                 let mut l = lib.lock().unwrap();
                 if let (Some(m), Some(e)) = (meta, l.files.get_mut(*idx)) {
                     if e.path == *path {
-                        e.bpm = m.bpm;
+                        e.bpm = user_bpm.or(m.bpm);
                         e.key = m.key;
                     }
                 }
@@ -333,6 +334,7 @@ impl App {
                 Some(ClientMsg::ResetBpm)
             }
             KeyCode::Char('/') | KeyCode::Char('o') | KeyCode::Tab => {
+                refresh_library(self.lib.clone());
                 self.browser = Some(Browser { query: String::new(), sel: 0, sort: Sort::Name, matching: false });
                 None
             }
@@ -357,6 +359,21 @@ impl App {
     }
 }
 
+/// Pick up BPM edits (tap, halve/double) made on any deck since the library was read
+fn refresh_library(lib: Arc<Mutex<Library>>) {
+    thread::spawn(move || {
+        let paths: Vec<PathBuf> = lib.lock().unwrap().files.iter().map(|e| e.path.clone()).collect();
+        let fresh: Vec<_> = paths.iter().map(|p| cache::library_info(p)).collect();
+        let mut l = lib.lock().unwrap();
+        for ((e, p), info) in l.files.iter_mut().zip(&paths).zip(fresh) {
+            if let (true, Some((bpm, key))) = (e.path == *p, info) {
+                e.bpm = bpm;
+                e.key = key;
+            }
+        }
+    });
+}
+
 fn scan_library(root: PathBuf, lib: Arc<Mutex<Library>>) {
     thread::spawn(move || {
         lib.lock().unwrap().scanning = true;
@@ -377,8 +394,8 @@ fn scan_library(root: PathBuf, lib: Arc<Mutex<Library>>) {
         let files = paths
             .into_iter()
             .map(|p| {
-                let meta = cache::key_for(&p).and_then(|k| cache::load_meta(&k));
-                Entry { bpm: meta.as_ref().and_then(|m| m.bpm), key: meta.and_then(|m| m.key), path: p }
+                let (bpm, key) = cache::library_info(&p).unwrap_or_default();
+                Entry { bpm, key, path: p }
             })
             .collect();
         let mut l = lib.lock().unwrap();
